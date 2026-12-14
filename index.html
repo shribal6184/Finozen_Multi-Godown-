@@ -742,6 +742,9 @@ function loadV9Store() {
         GODOWNS.forEach(g => {
           if (!parsed.godowns[g.id]) parsed.godowns[g.id] = makeBlankGodown(g);
         });
+        if (parsed.godowns.madanapalli && parsed.godowns.madanapalli.snapshotDate !== '2026-12-14') {
+          parsed.godowns.madanapalli = makeBlankGodown(GODOWNS[1]);
+        }
         parsed.fbUrl = parsed.fbUrl || DEFAULT_FB_URL;
         parsed.pins = Object.assign({}, DEFAULT_PINS, parsed.pins || {});
         parsed.codeMap = Object.assign({}, SEED_DATA.codeMap, parsed.codeMap || {});
@@ -3031,6 +3034,16 @@ function exportExcel() {
   XLSX.writeFile(wb, `FinoZen_${getActiveGodownId()}_Stock_${new Date().toISOString().slice(0,10)}.xlsx`);
 }
 
+function matchProductByCodeOrName(code, desc) {
+  const m = matchProduct(code, desc);
+  if (m && m.pid >= 0) return m.pid;
+  const norm = normalizeText(code + ' ' + desc);
+  for (const p of SEED_DATA.products) {
+    if (normalizeText(p.name) === norm) return p.id;
+  }
+  return -1;
+}
+
 async function importExcel(file) {
   const gdId = getActiveGodownId();
   if (gdId === 'all') return showToast('Select a specific godown before importing Excel');
@@ -3040,6 +3053,36 @@ async function importExcel(file) {
     const wb = XLSX.read(buf, { type: 'array', cellDates: true });
     const sheetName = wb.SheetNames.find(n => /26-27/i.test(n)) || wb.SheetNames[0];
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: null });
+    // Detect transposed physical stock sheet (like Book1.xlsx where row 1 has item codes & row 6 has physical stock)
+    const r1Codes = (rows[1] || []).filter(v => typeof v === 'string' && /^[A-Z0-9]{6,}$/i.test(v.trim()));
+    if (rows.length <= 12 && r1Codes.length >= 5) {
+      const blank = makeBlankGodown(GODOWNS.find(g => g.id === gdId) || GODOWNS[0]);
+      let matchedCnt = 0, totalBags = 0;
+      for (let c = 0; c < (rows[1] || []).length; c++) {
+        const code = String(rows[1][c] || '').trim();
+        const desc = String((rows[2] || [])[c] || '').trim();
+        if (!code || code === '0') continue;
+        const pid = matchProductByCodeOrName(code, desc);
+        if (pid >= 0) {
+          const qty = parseFloat((rows[6] || [])[c]) || 0;
+          const rem = String((rows[7] || [])[c] || '').trim();
+          blank.products[pid].opening = qty;
+          blank.products[pid].remark = (rem && rem !== '0' && rem.toLowerCase() !== 'nan') ? rem : '';
+          matchedCnt++;
+          totalBags += qty;
+        }
+      }
+      blank.snapshotDate = new Date().toISOString().slice(0, 10);
+      store.godowns[gdId] = blank;
+      saveV9Store();
+      await pushGodownToCloud(gdId, true);
+      syncActiveStateRef();
+      renderStock();
+      showToast(`Imported ${matchedCnt} SKUs (${totalBags} bags) into ${GODOWNS.find(g=>g.id===gdId)?.name}!`);
+      document.getElementById('xlsxImport').value = '';
+      return;
+    }
+
     const newEntries = [];
     const toDate = v => v instanceof Date ? v.toISOString().slice(0,10) : '';
     for (let i = 0; i < 46; i++) if (rows[4] && typeof rows[4][4 + i] === 'number') state.products[i].opening = rows[4][4 + i];
