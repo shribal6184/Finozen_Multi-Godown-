@@ -1,10 +1,10 @@
 {
-  "name": "FinoZen Multi-Godown Stock",
-  "short_name": "FinoZen Multi",
+  "name": "FinoZen Multi-Godown Manager",
+  "short_name": "FinoZen Multi-Godown",
   "description": "Anantapur Godown Stock Maintenance & Auto PDF Invoice Reader",
-  "start_url": "./",
+  "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#064e3b",
+  "background_color": "#ffffff",
   "theme_color": "#065f46",
   "icons": [
     {
@@ -19,6 +19,5 @@
       "type": "image/png",
       "purpose": "any maskable"
     }
-  ],
-  "scope": "./"
+  ]
 }
