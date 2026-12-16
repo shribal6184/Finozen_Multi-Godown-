@@ -794,13 +794,8 @@ function loadV9Store() {
 }
 
 function loadSession() {
-  try {
-    const raw = localStorage.getItem(V9_SESSION_KEY);
-    if (raw) {
-      const s = JSON.parse(raw);
-      if (s && (s.role === 'admin' || GODOWNS.some(g => g.id === s.role))) return s;
-    }
-  } catch (e) {}
+  // Always require PIN login on app open: discard any saved session
+  try { localStorage.removeItem(V9_SESSION_KEY); } catch (e) {}
   return null;
 }
 
@@ -954,7 +949,6 @@ async function submitLoginPin() {
     role: selectedLoginRole,
     activeGodown: selectedLoginRole === 'admin' ? 'anantapur' : selectedLoginRole
   };
-  localStorage.setItem(V9_SESSION_KEY, JSON.stringify(session));
   document.getElementById('loginPinInp').value = '';
   document.getElementById('lockScreen').style.display = 'none';
   try { applyRoleLayout(); renderStock(); } catch (err) { console.error(err); showToast('Opened with errors: ' + err.message); }
