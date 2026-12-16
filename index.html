@@ -1839,47 +1839,110 @@ function renderDashboard(box) {
     </div>`;
 }
 
-/* ==================== ONE-TAP DAILY SUMMARY (WHATSAPP) ==================== */
-function shareDailySummary() {
+/* ==================== ONE-TAP DAILY SUMMARY (WHATSAPP IMAGE) ==================== */
+function getDailySummaryData() {
   const { stats, totalBags, totalMT } = computeStats();
   const now = new Date();
   const iso = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
   const ym = iso.slice(0, 7);
   const bagsOf = e => Object.values(e.items || {}).reduce((a, b) => a + (Number(b) || 0), 0);
-  const t = { out: 0, outInv: 0, outAmt: 0, inw: 0, ret: 0, trf: 0 };
-  let mtdAmt = 0, mtdBags = 0;
+  const t = { out: 0, outInv: 0, outAmt: 0, inw: 0, ret: 0, trf: 0, mtdAmt: 0, mtdBags: 0 };
   (state.entries || []).forEach(e => {
     const isToday = e.date === iso, isMonth = e.date && e.date.slice(0, 7) === ym;
     const b = bagsOf(e);
     if (e.type === 'outward') {
       if (isToday) { t.out += b; t.outInv++; t.outAmt += Number(e.amt) || 0; }
-      if (isMonth) { mtdAmt += Number(e.amt) || 0; mtdBags += b; }
+      if (isMonth) { t.mtdAmt += Number(e.amt) || 0; t.mtdBags += b; }
     } else if (isToday) {
       if (e.type === 'return') t.ret += b;
       else if (e.type === 'transfer') t.trf += b;
       else t.inw += b;
     }
   });
-  const isAll = getActiveGodownId() === 'all' && isAdmin();
-  const L = [`*FINOZEN NUTRIGATION LLP*`, `*Daily Stock Summary — ${state.godown}*`, `Date: ${formatDDMMYYYY(now)}`, ``,
-    `*Today*`,
-    `Outward: *${t.out}* bags (${t.outInv} inv, ${fmtINR(t.outAmt)})`,
-    `Inward: *${t.inw}* bags`];
-  if (t.ret) L.push(`Sales Return: *${t.ret}* bags`);
-  if (t.trf) L.push(`Transfer Out: *${t.trf}* bags`);
-  L.push(`Month-to-date Sales: *${fmtINR(mtdAmt)}* (${mtdBags} bags)`, ``,
-    `*Closing Stock: ${totalBags} Bags/Boxes (${totalMT.toFixed(2)} MT)*`);
-  if (isAll) {
-    GODOWNS.forEach(g => { const gd = store.godowns[g.id]; if (gd) L.push(`${g.name}: ${Math.max(0, computeGodownStats(gd).totalBags)}`); });
-  }
-  L.push(``);
-  stats.filter(p => p.stock > 0).forEach((p, i) => {
-    const rem = p.remark ? ` _(${p.remark})_` : '';
-    L.push(`${i + 1}. ${p.name}: *${p.stock}*${rem}`);
+  return { stats, totalBags, totalMT, now, t };
+}
+
+function generateDailySummaryCanvas() {
+  const { totalBags, totalMT, now, t } = getDailySummaryData();
+  const table = generateStockCanvas(false).canvas;
+  const sc = 2, W = table.width, H0 = 190 * sc;
+  const out = document.createElement('canvas');
+  out.width = W; out.height = H0 + table.height;
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, out.width, out.height);
+  const pad = 22 * sc, innerW = W - pad * 2;
+  ctx.fillStyle = '#0f172a'; ctx.font = `bold ${22 * sc}px Calibri, Arial, sans-serif`;
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.fillText('DAILY STOCK SUMMARY', pad, 38 * sc);
+  ctx.fillStyle = '#64748b'; ctx.font = `600 ${15 * sc}px Calibri, Arial, sans-serif`;
+  ctx.fillText(`${state.godown} • FinoZen Nutrigation LLP`, pad, 64 * sc);
+  ctx.textAlign = 'right'; ctx.fillStyle = '#064e3b'; ctx.font = `bold ${22 * sc}px Calibri, Arial, sans-serif`;
+  ctx.fillText(formatDDMMYYYY(now), W - pad, 38 * sc);
+  const extra = [t.ret ? `Return ${t.ret}` : '', t.trf ? `Transfer ${t.trf}` : ''].filter(Boolean).join(' • ');
+  const tiles = [
+    { l: 'TODAY OUTWARD', v: `${t.out} bags`, s: `${t.outInv} inv • ${fmtINR(t.outAmt)}`, c: '#dc2626', bg: '#fef2f2' },
+    { l: 'TODAY INWARD', v: `${t.inw} bags`, s: extra || 'Stock received', c: '#059669', bg: '#ecfdf5' },
+    { l: 'MONTH SALES', v: fmtINR(t.mtdAmt), s: `${t.mtdBags} bags`, c: '#0284c7', bg: '#f0f9ff' },
+    { l: 'CLOSING STOCK', v: `${totalBags} bags`, s: `${totalMT.toFixed(2)} MT`, c: '#064e3b', bg: '#d1fae5' }
+  ];
+  const gap = 8 * sc, tw = (innerW - gap * 3) / 4, ty = 84 * sc, th = 92 * sc;
+  tiles.forEach((tl, i) => {
+    const x = pad + i * (tw + gap);
+    ctx.fillStyle = tl.bg; ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, ty, tw, th, 10 * sc); else ctx.rect(x, ty, tw, th);
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#475569'; ctx.font = `bold ${11 * sc}px Calibri, Arial, sans-serif`;
+    ctx.fillText(tl.l, x + tw / 2, ty + 18 * sc);
+    ctx.fillStyle = tl.c; let fs = 24 * sc; ctx.font = `bold ${fs}px Calibri, Arial, sans-serif`;
+    while (ctx.measureText(tl.v).width > tw - 12 * sc && fs > 10 * sc) { fs -= sc; ctx.font = `bold ${fs}px Calibri, Arial, sans-serif`; }
+    ctx.fillText(tl.v, x + tw / 2, ty + 48 * sc);
+    ctx.fillStyle = '#475569'; fs = 12 * sc; ctx.font = `600 ${fs}px Calibri, Arial, sans-serif`;
+    while (ctx.measureText(tl.s).width > tw - 10 * sc && fs > 8 * sc) { fs -= sc; ctx.font = `600 ${fs}px Calibri, Arial, sans-serif`; }
+    ctx.fillText(tl.s, x + tw / 2, ty + 74 * sc);
   });
-  const text = L.join('\n');
-  if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
-  window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+  ctx.drawImage(table, 0, H0);
+  return { canvas: out, dateStr: formatDDMMYYYY(now) };
+}
+
+async function shareDailySummary() {
+  showToast('Preparing summary image...');
+  let canvas, dateStr;
+  try { ({ canvas, dateStr } = generateDailySummaryCanvas()); }
+  catch (err) { console.error(err); return showToast('Could not build image: ' + err.message); }
+  const slug = (state.godown || 'Godown').replace(/[^A-Za-z0-9]+/g, '_');
+  _lastStockFilename = `${slug}_Daily_Summary_${dateStr}.png`;
+  const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+  _lastStockBlob = blob;
+  const file = new File([blob], _lastStockFilename, { type: 'image/png' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: 'Daily Stock Summary', text: `${state.godown} — Daily Summary ${dateStr}` });
+      return;
+    } catch (err) { if (err.name === 'AbortError') return; }
+  }
+  openModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div><h3 style="margin:0;font-size:16px;">Daily Summary Image</h3>
+      <div class="muted-sm">${esc(state.godown)} &bull; ${dateStr}</div></div>
+      <button class="btn btn-outline btn-sm" onclick="closeModal()">Close</button>
+    </div>
+    <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-bottom:10px;background:#fff;">
+      <img src="${canvas.toDataURL('image/png')}" alt="Daily Summary" style="width:100%;display:block;" />
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <button class="btn btn-wa btn-sm" onclick="downloadStockPhoto()">Save Image</button>
+      <button class="btn btn-outline btn-sm" onclick="shareDailySummaryText()">Share as Text</button>
+    </div>`);
+}
+
+function shareDailySummaryText() {
+  const { stats, totalBags, totalMT, now, t } = getDailySummaryData();
+  const L = [`*FINOZEN NUTRIGATION LLP*`, `*Daily Stock Summary — ${state.godown}*`, `Date: ${formatDDMMYYYY(now)}`, ``,
+    `Outward: *${t.out}* bags (${t.outInv} inv, ${fmtINR(t.outAmt)})`, `Inward: *${t.inw}* bags`,
+    `Month Sales: *${fmtINR(t.mtdAmt)}*`, `*Closing Stock: ${totalBags} bags (${totalMT.toFixed(2)} MT)*`, ``];
+  stats.filter(p => p.stock > 0).forEach((p, i) => L.push(`${i + 1}. ${p.name}: *${p.stock}*`));
+  window.open('https://wa.me/?text=' + encodeURIComponent(L.join('\n')), '_blank');
 }
 
 /* ==================== PDF PARSER ==================== */
