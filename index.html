@@ -874,6 +874,7 @@ function loadV9Store() {
           for (const sp of SEED_DATA.products) {
             if (!parsed.masterProducts.some(p => Number(p.id) === Number(sp.id))) parsed.masterProducts.push(sp);
           }
+          parsed.masterProducts.sort((a, b) => Number(a.id) - Number(b.id));
         }
         GODOWNS.forEach(g => {
           if (!parsed.godowns[g.id]) parsed.godowns[g.id] = makeBlankGodown(g);
@@ -1241,7 +1242,7 @@ async function pullPinsFromCloud() {
       store.pins = Object.assign({}, DEFAULT_PINS, cfg.pins);
       if (typeof cfg.staffCanDelete === 'boolean') store.staffCanDelete = cfg.staffCanDelete;
       if (cfg.codeMap) store.codeMap = Object.assign(store.codeMap, cfg.codeMap);
-      if (Array.isArray(cfg.masterProducts) && cfg.masterProducts.length) {
+      if (Array.isArray(cfg.masterProducts) && cfg.masterProducts.length >= SEED_DATA.products.length) {
         store.masterProducts = cfg.masterProducts;
         GODOWNS.forEach(g => ensureGodownProductsSynced(store.godowns[g.id]));
       }
@@ -1377,6 +1378,16 @@ async function savePinSettings() {
   } catch (e) {
     showToast('Saved locally (Cloud offline)');
   }
+}
+
+async function forceLoadHubaliStock() {
+  store.godowns.hubali = makeBlankGodown(GODOWNS[3]);
+  store.godowns.hubali.snapshotDate = '2026-12-22-v1';
+  saveV9Store();
+  await pushGodownToCloud('hubali', true);
+  syncActiveStateRef();
+  renderStock();
+  showToast('Loaded Hubali stock (1,157.87 units)!');
 }
 
 async function applyHubali221226() {
@@ -1587,7 +1598,13 @@ function renderStock() {
 
   const list = document.getElementById('stockList');
   if (!filtered.length) {
-    list.innerHTML = `<div class="card" style="text-align:center;color:var(--muted);">No matching products found.</div>`;
+    const isHubEmpty = (getActiveGodownId() === 'hubali' && !q && stockFilter === 'instock');
+    list.innerHTML = isHubEmpty
+      ? `<div class="card" style="text-align:center;color:var(--muted);">
+           <div style="margin-bottom:8px;">Hubali stock is currently 0.</div>
+           <button class="btn btn-primary btn-sm" onclick="forceLoadHubaliStock()">Load Hubali Stock Balance (36 SKUs • 1,157.87)</button>
+         </div>`
+      : `<div class="card" style="text-align:center;color:var(--muted);">No matching products found.</div>`;
     return;
   }
   list.innerHTML = filtered.map(p => {
