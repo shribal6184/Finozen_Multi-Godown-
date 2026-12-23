@@ -1196,6 +1196,7 @@ function updateHeaderSubtitle() {
 function switchActiveGodown(gdId) {
   if (!isAdmin()) return;
   session.activeGodown = gdId;
+  window.store = store;
   localStorage.setItem(V9_SESSION_KEY, JSON.stringify(session));
   reconState = null;
   manualCart = {};
@@ -1296,19 +1297,30 @@ async function pullGodownFromCloud(gdId, silent = false) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (data && Array.isArray(data.products) && Array.isArray(data.entries)) {
-      if (gdId === 'madanapalli' && data.snapshotDate !== '2026-12-14-v2') {
+      const localGd = store.godowns[gdId];
+      const cloudTime = Date.parse(data.updatedAt || '') || 0;
+      const localTime = Date.parse(localGd?.updatedAt || '') || 0;
+      const cloudEntriesLen = Array.isArray(data.entries) ? data.entries.length : 0;
+      const localEntriesLen = Array.isArray(localGd?.entries) ? localGd.entries.length : 0;
+      const isLocalNewer = localGd && (localTime > cloudTime + 1500 || (localTime === cloudTime && localEntriesLen > cloudEntriesLen));
+
+      if (gdId === 'madanapalli' && !data.snapshotDate && !cloudEntriesLen && !localEntriesLen) {
         const freshMad = makeBlankGodown(GODOWNS[1]);
         store.godowns.madanapalli = freshMad;
         saveV9Store();
         await pushGodownToCloud('madanapalli', true);
-      } else if (gdId === 'hubali' && data.snapshotDate !== '2026-12-22-v1') {
+      } else if (gdId === 'hubali' && !data.snapshotDate && !cloudEntriesLen && !localEntriesLen) {
         const freshHub = makeBlankGodown(GODOWNS[3]);
         store.godowns.hubali = freshHub;
         saveV9Store();
         await pushGodownToCloud('hubali', true);
-      } else {
+      } else if (!isLocalNewer) {
+        if (!Array.isArray(data.cancelledInvs)) data.cancelledInvs = localGd?.cancelledInvs || [];
+        if (!Array.isArray(data.audits)) data.audits = localGd?.audits || [];
         ensureGodownProductsSynced(data);
         store.godowns[gdId] = data;
+      } else {
+        await pushGodownToCloud(gdId, true);
       }
       saveV9Store();
       syncActiveStateRef();
@@ -1474,19 +1486,21 @@ function computeGodownStats(gdObj) {
       totalSalesAmt += Number(e.amt) || 0;
       outwardCount++;
     }
+    const statById = new Map(stats.map(s => [Number(s.id), s]));
     for (const [pidStr, qtyVal] of Object.entries(e.items || {})) {
       const pid = Number(pidStr);
       const qty = Number(qtyVal) || 0;
-      if (!stats[pid]) continue;
+      const item = statById.get(pid) || stats[pid];
+      if (!item) continue;
       if (e.type === 'outward' || e.type === 'transfer') {
-        stats[pid].outward += qty;
-        stats[pid].stock -= qty;
+        item.outward += qty;
+        item.stock -= qty;
       } else if (e.type === 'return') {
-        stats[pid].returns += qty;
-        stats[pid].stock += qty;
+        item.returns += qty;
+        item.stock += qty;
       } else {
-        stats[pid].inward += qty;
-        stats[pid].stock += qty;
+        item.inward += qty;
+        item.stock += qty;
       }
     }
   }
