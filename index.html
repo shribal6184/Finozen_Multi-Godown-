@@ -631,6 +631,7 @@ if (location.protocol.startsWith('http')) {
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
         <button class="btn btn-primary btn-sm" onclick="syncAllGodowns(false)">Sync All Godowns</button>
+        <button class="btn btn-outline btn-sm" style="border-color:#dc2626;color:#dc2626;" onclick="syncAllGodowns(false, true)">Force Pull All from Cloud</button>
         <button class="btn btn-outline btn-sm" onclick="migrateV8ToAnantapur()">Import Legacy v8 Anantapur</button>
         <button class="btn btn-outline btn-sm" style="grid-column:1/-1;" onclick="applyMadanapalli141226()">Apply Madanapalli 14-12-2026 Physical Stock (428 Items)</button>
         <button class="btn btn-outline btn-sm" style="grid-column:1/-1;" onclick="applyHubali221226()">Apply Hubali Stock Balance (36 Items / 1,148.87 Units)</button>
@@ -1291,19 +1292,26 @@ async function pushGodownToCloud(gdId, silent = false) {
   }
 }
 
-async function pullGodownFromCloud(gdId, silent = false) {
+async function pullGodownFromCloud(gdId, silent = false, force = false) {
   if (!store.fbUrl) return;
   try {
     const res = await fetch(`${store.fbUrl}/finozen_26_27/godowns/${gdId}.json?t=${Date.now()}`, { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
+    let data = await res.json();
+    if (data && typeof data === 'object') {
+      const lg = store.godowns[gdId];
+      if (data.entries && !Array.isArray(data.entries)) data.entries = Object.values(data.entries).filter(Boolean);
+      if (data.products && !Array.isArray(data.products)) data.products = Object.values(data.products).filter(Boolean);
+      if (!data.entries && (data.products || data.updatedAt)) data.entries = [];
+      if (!data.products && data.entries) data.products = lg?.products ? JSON.parse(JSON.stringify(lg.products)) : [];
+    }
     if (data && Array.isArray(data.products) && Array.isArray(data.entries)) {
       const localGd = store.godowns[gdId];
       const cloudTime = Date.parse(data.updatedAt || '') || 0;
       const localTime = Date.parse(localGd?.updatedAt || '') || 0;
       const cloudEntriesLen = Array.isArray(data.entries) ? data.entries.length : 0;
       const localEntriesLen = Array.isArray(localGd?.entries) ? localGd.entries.length : 0;
-      const isLocalNewer = localGd && (localTime > cloudTime + 1500 || (localTime === cloudTime && localEntriesLen > cloudEntriesLen));
+      const isLocalNewer = !force && localGd && (localTime > cloudTime + 1500 || (localTime === cloudTime && localEntriesLen > cloudEntriesLen));
 
       if (gdId === 'madanapalli' && !data.snapshotDate && !cloudEntriesLen && !localEntriesLen) {
         const freshMad = makeBlankGodown(GODOWNS[1]);
@@ -1351,19 +1359,24 @@ async function pullGodownFromCloud(gdId, silent = false) {
   return false;
 }
 
-async function syncAllGodowns(silent = false) {
+async function syncAllGodowns(silent = false, force = false) {
+  if (force && !confirm('Replace data on this device with the latest Cloud data for ALL godowns? Unsynced local changes will be lost.')) return;
   updateSyncBadge('cloud', 'Syncing...');
   await pullPinsFromCloud();
+  const summary = [];
   for (const g of GODOWNS) {
-    await pullGodownFromCloud(g.id, true);
+    await pullGodownFromCloud(g.id, true, force);
+    const gd = store.godowns[g.id];
+    summary.push(`${g.name.slice(0, 3)}: ${(gd?.entries || []).length}`);
   }
   syncActiveStateRef();
   const activeTab = document.querySelector('.tab-view.active')?.id || 'tab-stock';
   if (activeTab === 'tab-stock') renderStock();
   if (activeTab === 'tab-ledger') renderLedger();
   if (activeTab === 'tab-reports') renderReports();
+  if (activeTab === 'tab-settings') renderSettings();
   updateSyncBadge('cloud', 'All Synced');
-  if (!silent) showToast('All 4 Godowns synced with Cloud!');
+  if (!silent) showToast('Synced entries - ' + summary.join(' | '));
 }
 
 async function syncActiveScope(silent = false) {
