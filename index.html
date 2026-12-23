@@ -467,6 +467,7 @@ if (location.protocol.startsWith('http')) {
       <button class="chip" data-f="low" onclick="setStockFilter('low', this)">Low Stock</button>
       <button class="chip" data-f="zero" onclick="setStockFilter('zero', this)">Zero Stock</button>
       <button class="chip" data-f="remarks" onclick="setStockFilter('remarks', this)">Damage / Notes</button>
+      <button class="chip" data-f="expiry" onclick="setStockFilter('expiry', this)">⏳ Expiring</button>
       <button class="chip" id="chipAuditBtn" style="border-color:#059669;color:#065f46;background:#ecfdf5;" onclick="openAuditDirect()">📋 Stock Audit</button>
     </div>
 
@@ -1608,6 +1609,7 @@ function renderStock() {
   document.getElementById('kpiSales').textContent = fmtINR(totalSalesAmt);
   document.getElementById('kpiInvCount').textContent = `${outwardCount} outward invoices`;
 
+  window._batchEntriesCache = batchEntries();
   const q = (document.getElementById('stockSearch').value || '').toLowerCase().trim();
   const filtered = stats.filter(p => {
     if (q && !p.name.toLowerCase().includes(q) && !(p.remark || '').toLowerCase().includes(q)) return false;
@@ -1615,6 +1617,7 @@ function renderStock() {
     if (stockFilter === 'low') { const min = p.minStock ?? (p.outward > 0 ? 15 : 0); return min > 0 && p.stock <= min; }
     if (stockFilter === 'zero') return p.stock <= 0;
     if (stockFilter === 'remarks') return !!(p.remark && p.remark.trim());
+    if (stockFilter === 'expiry') { const d = expiryDays(p.id); return d !== null && d <= 60; }
     return true;
   });
 
@@ -1643,6 +1646,7 @@ function renderStock() {
           <span>In: ${p.inward + p.returns}</span>
           <span>Out: ${p.outward}</span>
         </div>
+        ${(() => { const n = nearestExpiry(p.id, window._batchEntriesCache); if (!n) return ''; const lbl = n.days < 0 ? 'EXPIRED' : n.days + 'd'; return `<span class="remark-tag" style="background:#f1f5f9;color:${expiryColor(n.days)};">⏳ ${esc(n.batch)} · ${lbl}</span>`; })()}
         ${splitHtml}
         ${p.remark ? `<span class="remark-tag">⚠ ${esc(p.remark)}</span>` : ''}
       </div>
@@ -1673,6 +1677,7 @@ function openProductModal(pid) {
       <button class="btn btn-outline btn-sm" onclick="closeModal()">Close</button>
     </div>
     ${gdBreakdown}
+    ${productBatchTableHtml(pid)}
     <div class="kpi-grid" style="grid-template-columns:repeat(4,1fr);gap:6px;">
       <div class="kpi" style="padding:8px;text-align:center;"><label>OB</label><div class="val" style="font-size:16px;">${p.opening}</div></div>
       <div class="kpi" style="padding:8px;text-align:center;"><label>In</label><div class="val" style="font-size:16px;color:#059669;">+${p.inward + p.returns}</div></div>
@@ -2368,6 +2373,158 @@ function setManualType(t, btn) {
   checkManualDuplicateAlert();
 }
 
+
+/* ==================== BATCH & EXPIRY TRACKING (v9.2) ==================== */
+let manualBatches = {};   // { pid: [{batch, exp, qty}] }
+
+function batchEntries() {
+  if (getActiveGodownId() === 'all' && isAdmin()) {
+    return GODOWNS.flatMap(g => (store.godowns[g.id]?.entries || []));
+  }
+  return state.entries || [];
+}
+
+function getBatchStock(pid, entries) {
+  pid = String(pid);
+  const map = {};
+  for (const e of (entries || batchEntries())) {
+    const rows = e.batches && e.batches[pid];
+    if (!rows || !rows.length) continue;
+    const sign = (e.type === 'inward' || e.type === 'return') ? 1 : -1;
+    for (const r of rows) {
+      const key = String(r.batch || '').toUpperCase();
+      if (!key) continue;
+      const m = map[key] = map[key] || { batch: key, exp: r.exp || '', qty: 0 };
+      if (r.exp && !m.exp) m.exp = r.exp;
+      m.qty += sign * Number(r.qty || 0);
+    }
+  }
+  return Object.values(map)
+    .filter(b => b.qty > 0)
+    .sort((a, b) => (a.exp || '9999-99-99').localeCompare(b.exp || '9999-99-99'));
+}
+
+function daysToExpiry(exp) {
+  if (!exp) return null;
+  const d = new Date(exp + 'T00:00:00');
+  if (isNaN(d)) return null;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  return Math.round((d - today) / 86400000);
+}
+
+function expiryColor(days) {
+  if (days === null) return '#64748b';
+  if (days < 0) return '#dc2626';
+  if (days <= 30) return '#ea580c';
+  if (days <= 60) return '#ca8a04';
+  return '#059669';
+}
+
+function nearestExpiry(pid, entries) {
+  const list = getBatchStock(pid, entries).filter(b => b.exp);
+  if (!list.length) return null;
+  return { ...list[0], days: daysToExpiry(list[0].exp) };
+}
+
+function suggestFEFO(pid, needQty) {
+  const picks = []; let left = Number(needQty) || 0;
+  for (const b of getBatchStock(pid)) {
+    if (left <= 0) break;
+    const take = Math.min(b.qty, left);
+    picks.push({ batch: b.batch, exp: b.exp, qty: take });
+    left -= take;
+  }
+  return { picks, short: Math.max(0, left) };
+}
+
+function batchSum(pid) {
+  return (manualBatches[pid] || []).reduce((a, b) => a + Number(b.qty || 0), 0);
+}
+
+function addBatchRow(pid) {
+  const bEl = document.getElementById('bn_' + pid);
+  const xEl = document.getElementById('bx_' + pid);
+  const qEl = document.getElementById('bq_' + pid);
+  const batch = (bEl.value || '').trim().toUpperCase();
+  const exp = xEl.value || '';
+  const qty = parseFloat(qEl.value);
+  if (!batch) return showToast('Enter batch number');
+  if (!(qty > 0)) return showToast('Enter batch quantity');
+  if (manualType === 'outward' || manualType === 'transfer') {
+    const avail = (getBatchStock(pid).find(b => b.batch === batch) || {}).qty || 0;
+    const already = (manualBatches[pid] || []).filter(b => b.batch === batch).reduce((a, b) => a + b.qty, 0);
+    if (qty + already > avail && !confirm(`Batch ${batch} has only ${avail} in stock. Add anyway?`)) return;
+  }
+  (manualBatches[pid] = manualBatches[pid] || []).push({ batch, exp, qty });
+  renderManualProducts();
+}
+
+function removeBatchRow(pid, i) {
+  (manualBatches[pid] || []).splice(i, 1);
+  if (!manualBatches[pid].length) delete manualBatches[pid];
+  renderManualProducts();
+}
+
+function autoFefo(pid) {
+  const need = manualCart[pid] || 0;
+  if (!need) return showToast('Set quantity first');
+  const { picks, short } = suggestFEFO(pid, need);
+  if (!picks.length) return showToast('No batch stock recorded for this item');
+  manualBatches[pid] = picks;
+  renderManualProducts();
+  if (short > 0) showToast(`Only ${need - short} available in batches; ${short} not covered`);
+}
+
+function batchPanelHtml(p, qty) {
+  const rows = manualBatches[p.id] || [];
+  const sum = batchSum(p.id);
+  const ok = sum === qty;
+  const isOut = (manualType === 'outward' || manualType === 'transfer');
+  const avail = isOut ? getBatchStock(p.id) : [];
+  const rowsHtml = rows.map((b, i) => `
+    <div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0;">
+      <span>${esc(b.batch)} &bull; exp ${esc(b.exp || '—')}</span>
+      <span><b>${b.qty}</b> <button class="btn btn-outline btn-sm" style="padding:1px 6px;" onclick="removeBatchRow(${p.id},${i})">✕</button></span>
+    </div>`).join('');
+  const availHtml = avail.length
+    ? `<div class="muted-sm" style="margin-bottom:4px;">Batches: ${avail.map(b => `${esc(b.batch)} (${b.qty}${b.exp ? ', ' + esc(b.exp) : ''})`).join(' | ')}</div>` : '';
+  return `<div style="grid-column:1/-1;background:#f8fafc;border:1px dashed var(--border);border-radius:8px;padding:8px;margin:4px 0 8px;">
+    <div style="font-size:12px;font-weight:700;margin-bottom:4px;">Batch details
+      <span style="font-weight:600;color:${ok ? '#059669' : '#dc2626'};">${sum} / ${qty}</span>
+      ${isOut ? `<button class="btn btn-outline btn-sm" style="float:right;" onclick="autoFefo(${p.id})">Auto FEFO</button>` : ''}
+    </div>
+    ${availHtml}${rowsHtml}
+    <div style="display:flex;gap:4px;margin-top:6px;">
+      <input id="bn_${p.id}" placeholder="Batch no." style="flex:1.2;min-width:0;" />
+      <input id="bx_${p.id}" type="date" style="flex:1.3;min-width:0;" />
+      <input id="bq_${p.id}" type="number" min="0" placeholder="Qty" style="flex:0.7;min-width:0;" />
+      <button class="btn btn-primary btn-sm" onclick="addBatchRow(${p.id})">Add</button>
+    </div>
+  </div>`;
+}
+
+function productBatchTableHtml(pid) {
+  const list = getBatchStock(pid);
+  if (!list.length) return '';
+  return `<div style="margin:10px 0;">
+    <div style="font-weight:700;font-size:13px;margin-bottom:4px;">Batch-wise stock</div>
+    ${list.map(b => {
+      const d = daysToExpiry(b.exp);
+      const c = expiryColor(d);
+      const label = d === null ? 'no expiry' : d < 0 ? `expired ${-d}d ago` : `${d}d left`;
+      return `<div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--border);font-size:13px;">
+        <span>${esc(b.batch)} <span class="muted-sm">${esc(b.exp || '')}</span></span>
+        <span><b>${b.qty}</b> <span style="color:${c};font-weight:700;font-size:11px;">${label}</span></span>
+      </div>`;
+    }).join('')}
+  </div>`;
+}
+
+function expiryDays(pid) {
+  const n = nearestExpiry(pid, window._batchEntriesCache);
+  return n ? n.days : null;
+}
+
 function renderManualProducts() {
   const { stats } = computeStats();
   const q = (document.getElementById('mProdSearch').value || '').toLowerCase().trim();
@@ -2379,7 +2536,7 @@ function renderManualProducts() {
 
   document.getElementById('mProdList').innerHTML = list.map(p => {
     const qty = manualCart[p.id] || 0;
-    return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 4px;border-bottom:1px solid var(--border);">
+    return `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 4px;border-bottom:1px solid var(--border);">
       <div style="flex:1;min-width:0;">
         <div style="font-weight:600;font-size:13px;">${esc(p.name)}</div>
         <div class="muted-sm">Avail: <b>${p.stock}</b> &bull; ${esc(p.pkg)}</div>
@@ -2389,6 +2546,7 @@ function renderManualProducts() {
         <input type="number" value="${qty}" min="0" onchange="setCart(${p.id},this.value)" />
         <button onclick="adjCart(${p.id},1)">+</button>
       </div>
+      ${qty > 0 ? batchPanelHtml(p, qty) : ''}
     </div>`;
   }).join('');
 }
@@ -2411,6 +2569,14 @@ async function saveManualEntry() {
   for (const [k, v] of Object.entries(manualCart)) if (v > 0) items[k] = v;
   if (!Object.keys(items).length) return showToast('Add at least 1 product');
 
+  const batches = {};
+  for (const [pid, rows] of Object.entries(manualBatches)) {
+    if (items[pid] && rows.length) batches[pid] = rows.map(r => ({ ...r }));
+  }
+  const mismatch = Object.keys(batches).filter(pid => batches[pid].reduce((a, b) => a + b.qty, 0) !== items[pid]);
+  if (mismatch.length && !confirm(`Batch qty does not match entry qty for ${mismatch.length} product(s). Save anyway?`)) return;
+  const hasBatches = Object.keys(batches).length > 0;
+
   const dateVal = document.getElementById('mDate').value || new Date().toISOString().slice(0, 10);
   const invNo = document.getElementById('mInvNo').value.trim();
   const amtVal = parseFloat(document.getElementById('mAmt').value) || 0;
@@ -2426,17 +2592,19 @@ async function saveManualEntry() {
     store.godowns[gdId].entries.push({
       id: txId + '_out', type: 'transfer', date: dateVal,
       party: `Stock Transfer to ${destObj.name}`, invNo, amt: amtVal, eway: ewayVal,
-      transporter: '', addedBy: 'admin', items
+      transporter: '', addedBy: 'admin', items,
+      ...(hasBatches ? { batches: JSON.parse(JSON.stringify(batches)) } : {})
     });
     store.godowns[destId].entries.push({
       id: txId + '_in', type: 'inward', date: dateVal,
       party: `Transfer from ${srcObj.name}`, invNo, amt: amtVal, eway: ewayVal,
-      transporter: '', addedBy: 'admin', items: { ...items }
+      transporter: '', addedBy: 'admin', items: { ...items },
+      ...(hasBatches ? { batches: JSON.parse(JSON.stringify(batches)) } : {})
     });
     saveV9Store();
     await pushGodownToCloud(gdId, true);
     await pushGodownToCloud(destId, true);
-    manualCart = {};
+    manualCart = {}; manualBatches = {};
     document.getElementById('mInvNo').value = '';
     document.getElementById('mAmt').value = '';
     document.getElementById('mEway').value = '';
@@ -2469,10 +2637,11 @@ async function saveManualEntry() {
     eway: ewayVal,
     transporter: '',
     addedBy: session?.role || gdId,
-    items
+    items,
+    ...(hasBatches ? { batches } : {})
   });
 
-  manualCart = {};
+  manualCart = {}; manualBatches = {};
   document.getElementById('mInvNo').value = '';
   document.getElementById('mAmt').value = '';
   document.getElementById('mEway').value = '';
