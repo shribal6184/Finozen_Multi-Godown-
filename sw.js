@@ -1,4 +1,4 @@
-const CACHE = 'finozen-multigodown-v9-1-16-4';
+const CACHE = 'finozen-multigodown-v9-1-17-4';
 const ASSETS = [
   './',
   './index.html',

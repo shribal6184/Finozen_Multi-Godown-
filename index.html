@@ -993,8 +993,10 @@ function buildCombinedAllState() {
   GODOWNS.forEach(g => {
     const gd = store.godowns[g.id];
     if (!gd) return;
-    (gd.products || []).forEach((p, idx) => {
-      if (!baseProds[idx]) return;
+    const prodById = new Map((masterList || []).map((mp, i) => [Number(mp.id), i]));
+    (gd.products || []).forEach((p) => {
+      const idx = prodById.get(Number(p.id));
+      if (idx === undefined || !baseProds[idx]) return;
       baseProds[idx].opening += Number(p.opening) || 0;
       if (p.remark) baseProds[idx].remark += (baseProds[idx].remark ? '; ' : '') + `${g.name}: ${p.remark}`;
     });
@@ -1500,9 +1502,13 @@ function computeStats() {
   if (getActiveGodownId() === 'all' && isAdmin()) {
     const perGd = {};
     GODOWNS.forEach(g => { perGd[g.id] = computeGodownStats(store.godowns[g.id]).stats; });
-    res.stats.forEach((p, idx) => {
+    const mapsByGd = {};
+    GODOWNS.forEach(g => {
+      mapsByGd[g.id] = new Map((perGd[g.id] || []).map(item => [Number(item.id), item.stock]));
+    });
+    res.stats.forEach((p) => {
       p.byGodown = {};
-      GODOWNS.forEach(g => { p.byGodown[g.id] = perGd[g.id][idx]?.stock || 0; });
+      GODOWNS.forEach(g => { p.byGodown[g.id] = mapsByGd[g.id].get(Number(p.id)) || 0; });
     });
   }
   return res;
@@ -3827,6 +3833,12 @@ function closeModal() { document.getElementById('modalBg').classList.remove('ope
   applyRoleLayout();
   renderStock();
   await syncActiveScope(true);
+  if (window._v9PollTimer) clearInterval(window._v9PollTimer);
+  window._v9PollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible' && session) {
+      syncActiveScope(true).catch(() => {});
+    }
+  }, 30000);
 })();
 </script>
 </body>
