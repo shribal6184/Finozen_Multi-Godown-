@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <meta name="theme-color" content="#065f46" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>FinoZen Stock Manager v9 — Multi-Godown</title>
 <script>
@@ -835,8 +836,8 @@ function submitNewSkuModal() {
 function makeBlankGodown(gdObj) {
   const isMad = gdObj && gdObj.id === 'madanapalli';
   const isHub = gdObj && gdObj.id === 'hubali';
-  const masterList = (typeof store !== 'undefined' && store && Array.isArray(store.masterProducts) && store.masterProducts.length)
-    ? store.masterProducts
+  const masterList = (window.store && Array.isArray(window.store.masterProducts) && window.store.masterProducts.length)
+    ? window.store.masterProducts
     : SEED_DATA.products;
   const baseProds = isMad
     ? JSON.parse(JSON.stringify(MADANAPALLI_14_12_26_PRODUCTS))
@@ -942,6 +943,7 @@ function loadSession() {
 }
 
 let store = loadV9Store();
+window.store = store;
 let session = loadSession(); // { role: 'admin' | 'anantapur' | ..., activeGodown: 'anantapur' | 'all' }
 let selectedLoginRole = 'anantapur';
 
