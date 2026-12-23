@@ -1032,6 +1032,63 @@ function saveV9Store() {
   localStorage.setItem(V9_STORE_KEY, JSON.stringify(store));
 }
 
+
+/* ==================== SAVE-AND-WAIT SYNC (v9.3) ==================== */
+const PENDING_KEY = 'finozen_pending_sync';
+function getPending() { try { return JSON.parse(localStorage.getItem(PENDING_KEY) || '[]'); } catch (e) { return []; } }
+function setPending(list) { localStorage.setItem(PENDING_KEY, JSON.stringify([...new Set(list)])); }
+function markPending(gdId) { setPending([...getPending(), gdId]); }
+function clearPending(gdId) { setPending(getPending().filter(x => x !== gdId)); }
+
+function showSyncOverlay(msg, state) {
+  let el = document.getElementById('syncOverlay');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'syncOverlay';
+    el.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99999;display:flex;align-items:center;justify-content:center;';
+    document.body.appendChild(el);
+  }
+  const icon = state === 'ok' ? '✅' : state === 'fail' ? '⚠️' : '⏳';
+  el.innerHTML = `<div style="background:#fff;border-radius:14px;padding:22px 26px;max-width:300px;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.3);">
+    <div style="font-size:34px;">${icon}</div>
+    <div style="font-weight:700;margin-top:8px;font-size:15px;">${msg}</div>
+    ${state === 'fail' ? '<button class="btn btn-primary btn-sm" style="margin-top:12px;" onclick="hideSyncOverlay()">OK</button>' : ''}
+  </div>`;
+  el.style.display = 'flex';
+}
+function hideSyncOverlay() { const el = document.getElementById('syncOverlay'); if (el) el.style.display = 'none'; }
+
+async function saveAndWaitSync(gdId) {
+  markPending(gdId);
+  showSyncOverlay('Saving & syncing to cloud…<br><small>Please wait, do not close</small>', 'wait');
+  let ok = false;
+  try {
+    ok = await Promise.race([
+      pushGodownToCloud(gdId, true),
+      new Promise(res => setTimeout(() => res(false), 15000))
+    ]);
+  } catch (e) { ok = false; }
+  if (ok) {
+    clearPending(gdId);
+    showSyncOverlay('Saved & synced to cloud', 'ok');
+    await new Promise(r => setTimeout(r, 700));
+    hideSyncOverlay();
+  } else {
+    showSyncOverlay('Saved on this phone but NOT synced yet.<br><small>It will retry automatically when internet is available. Keep the app open.</small>', 'fail');
+  }
+  return ok;
+}
+
+async function flushPendingSync() {
+  const list = getPending().filter(id => isAdmin() || id === session?.role);
+  for (const id of list) {
+    if (!store.godowns[id]) { clearPending(id); continue; }
+    const ok = await pushGodownToCloud(id, true);
+    if (ok) clearPending(id);
+  }
+}
+window.addEventListener('online', () => { if (session) flushPendingSync().catch(() => {}); });
+
 function saveState(pushCloud = true) {
   const gdId = getActiveGodownId();
   if (gdId === 'all') {
@@ -1042,7 +1099,10 @@ function saveState(pushCloud = true) {
   gd.updatedAt = new Date().toISOString();
   store.codeMap = Object.assign(store.codeMap, state.codeMap || {});
   saveV9Store();
-  if (pushCloud) pushGodownToCloud(gdId, true);
+  if (pushCloud) {
+    markPending(gdId);
+    pushGodownToCloud(gdId, true).then(ok => { if (ok) clearPending(gdId); });
+  }
 }
 
 function showToast(msg) {
@@ -1274,10 +1334,59 @@ async function pushPinsToCloud() {
   });
 }
 
-async function pushGodownToCloud(gdId, silent = false) {
+async function fetchCloudGodown(gdId) {
+  const res = await fetch(`${store.fbUrl}/finozen_26_27/godowns/${gdId}.json?t=${Date.now()}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const data = await res.json();
+  if (!data || typeof data !== 'object') return null;
+  if (data.entries && !Array.isArray(data.entries)) data.entries = Object.values(data.entries).filter(Boolean);
+  if (data.products && !Array.isArray(data.products)) data.products = Object.values(data.products).filter(Boolean);
+  if (data.deletedIds && !Array.isArray(data.deletedIds)) data.deletedIds = Object.values(data.deletedIds);
+  if (!data.entries) data.entries = [];
+  return data;
+}
+
+function mergeGodown(local, cloud) {
+  const lt = Date.parse(local?.updatedAt || '') || 0;
+  const ct = Date.parse(cloud?.updatedAt || '') || 0;
+  const newer = lt > ct ? local : cloud;
+  const older = lt > ct ? cloud : local;
+  const dead = new Set([...(local?.deletedIds || []), ...(cloud?.deletedIds || [])].map(String));
+  const map = new Map();
+  for (const e of (older?.entries || [])) if (e && e.id != null) map.set(String(e.id), e);
+  for (const e of (newer?.entries || [])) if (e && e.id != null) map.set(String(e.id), e);
+  for (const id of dead) map.delete(id);
+  const merged = JSON.parse(JSON.stringify(newer));
+  merged.entries = [...map.values()];
+  merged.deletedIds = [...dead];
+  merged.updatedAt = new Date(Math.max(lt, ct) || Date.now()).toISOString();
+  if (!Array.isArray(merged.cancelledInvs)) merged.cancelledInvs = local?.cancelledInvs || [];
+  if (!Array.isArray(merged.audits)) merged.audits = local?.audits || [];
+  return merged;
+}
+
+async function pushGodownToCloud(gdId, silent = false, replace = false) {
   if (!store.fbUrl || !store.godowns[gdId]) return;
   try {
-    const payload = sanitizeForFirebase(store.godowns[gdId]);
+    let local = store.godowns[gdId];
+    try {
+      const cloud = await fetchCloudGodown(gdId);
+      if (cloud && Array.isArray(cloud.products)) {
+        if (replace) {
+          const localIds = new Set((local.entries || []).map(e => String(e.id)));
+          const gone = (cloud.entries || []).map(e => String(e.id)).filter(id => !localIds.has(id));
+          local.deletedIds = [...new Set([...(local.deletedIds || []).map(String), ...(cloud.deletedIds || []).map(String), ...gone])];
+        } else {
+          const lastEdit = local.updatedAt;
+          local = mergeGodown(local, cloud);
+          local.updatedAt = lastEdit || local.updatedAt;
+          store.godowns[gdId] = local;
+          saveV9Store();
+          syncActiveStateRef();
+        }
+      }
+    } catch (e) { /* offline: push local as-is below will also fail */ }
+    const payload = sanitizeForFirebase(local);
     const res = await fetch(`${store.fbUrl}/finozen_26_27/godowns/${gdId}.json`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -1286,9 +1395,11 @@ async function pushGodownToCloud(gdId, silent = false) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     updateSyncBadge('cloud', 'Synced');
     if (!silent) showToast(`Synced ${GODOWNS.find(g=>g.id===gdId)?.name} to Cloud!`);
+    return true;
   } catch (e) {
     updateSyncBadge('offline', 'Offline');
     if (!silent) showToast('Sync failed: ' + e.message);
+    return false;
   }
 }
 
@@ -1317,19 +1428,26 @@ async function pullGodownFromCloud(gdId, silent = false, force = false) {
         const freshMad = makeBlankGodown(GODOWNS[1]);
         store.godowns.madanapalli = freshMad;
         saveV9Store();
-        await pushGodownToCloud('madanapalli', true);
+        await pushGodownToCloud('madanapalli', true, true);
       } else if (gdId === 'hubali' && !data.snapshotDate && !cloudEntriesLen && !localEntriesLen) {
         const freshHub = makeBlankGodown(GODOWNS[3]);
         store.godowns.hubali = freshHub;
         saveV9Store();
-        await pushGodownToCloud('hubali', true);
-      } else if (!isLocalNewer) {
+        await pushGodownToCloud('hubali', true, true);
+      } else if (force || !localGd) {
         if (!Array.isArray(data.cancelledInvs)) data.cancelledInvs = localGd?.cancelledInvs || [];
         if (!Array.isArray(data.audits)) data.audits = localGd?.audits || [];
         ensureGodownProductsSynced(data);
         store.godowns[gdId] = data;
       } else {
-        await pushGodownToCloud(gdId, true);
+        const merged = mergeGodown(localGd, data);
+        ensureGodownProductsSynced(merged);
+        const cloudIds = new Set((data.entries || []).map(e => String(e.id)));
+        const needsPush = merged.entries.some(e => !cloudIds.has(String(e.id))) ||
+          (merged.deletedIds || []).length > (data.deletedIds || []).length || localTime > cloudTime + 1500;
+        store.godowns[gdId] = merged;
+        saveV9Store();
+        if (needsPush) await pushGodownToCloud(gdId, true);
       }
       saveV9Store();
       syncActiveStateRef();
@@ -1345,7 +1463,7 @@ async function pullGodownFromCloud(gdId, silent = false, force = false) {
           store.godowns.anantapur = leg;
           saveV9Store();
           syncActiveStateRef();
-          await pushGodownToCloud('anantapur', true);
+          await pushGodownToCloud('anantapur', true, true);
           updateSyncBadge('cloud', 'Synced');
           if (!silent) showToast('Imported Anantapur data from v8 Cloud!');
           return true;
@@ -1381,6 +1499,7 @@ async function syncAllGodowns(silent = false, force = false) {
 
 async function syncActiveScope(silent = false) {
   if (!session) return;
+  await flushPendingSync().catch(() => {});
   if (isAdmin()) {
     await syncAllGodowns(silent);
   } else {
@@ -1414,7 +1533,7 @@ async function forceLoadHubaliStock() {
   store.godowns.hubali = makeBlankGodown(GODOWNS[3]);
   store.godowns.hubali.snapshotDate = '2026-12-22-v1';
   saveV9Store();
-  await pushGodownToCloud('hubali', true);
+  await pushGodownToCloud('hubali', true, true);
   syncActiveStateRef();
   renderStock();
   showToast('Loaded Hubali stock (1,157.87 units)!');
@@ -1425,7 +1544,7 @@ async function applyHubali221226() {
   if (!confirm('Set Hubali Godown stock to the Stock Balance sheet (36 items, 1,148.87 total units) and push to Cloud?')) return;
   store.godowns.hubali = makeBlankGodown(GODOWNS[3]);
   saveV9Store();
-  await pushGodownToCloud('hubali', true);
+  await pushGodownToCloud('hubali', true, true);
   syncActiveStateRef();
   renderStock();
   showToast('Hubali stock (1,148.87 units) applied & synced to Cloud!');
@@ -1436,7 +1555,7 @@ async function applyMadanapalli141226() {
   if (!confirm('Set Madanapalli Godown stock to the 14-12-2026 Physical Stock sheet (428 units across 20 active SKUs incl. Weedmat & Finomulch) and push to Cloud?')) return;
   store.godowns.madanapalli = makeBlankGodown(GODOWNS[1]);
   saveV9Store();
-  await pushGodownToCloud('madanapalli', true);
+  await pushGodownToCloud('madanapalli', true, true);
   syncActiveStateRef();
   renderStock();
   showToast('Madanapalli 14-12-2026 stock (428) applied & synced to Cloud!');
@@ -1452,7 +1571,7 @@ async function migrateV8ToAnantapur() {
       store.godowns.anantapur = leg;
       if (leg.codeMap) store.codeMap = Object.assign(store.codeMap, leg.codeMap);
       saveV9Store();
-      await pushGodownToCloud('anantapur', true);
+      await pushGodownToCloud('anantapur', true, true);
       syncActiveStateRef();
       renderStock();
       showToast('Migrated v8 Anantapur data to v9!');
@@ -2615,8 +2734,9 @@ async function saveManualEntry() {
       ...(hasBatches ? { batches: JSON.parse(JSON.stringify(batches)) } : {})
     });
     saveV9Store();
-    await pushGodownToCloud(gdId, true);
-    await pushGodownToCloud(destId, true);
+    const okA = await saveAndWaitSync(gdId);
+    const okB = await pushGodownToCloud(destId, true);
+    if (!okB) markPending(destId);
     manualCart = {}; manualBatches = {};
     document.getElementById('mInvNo').value = '';
     document.getElementById('mAmt').value = '';
@@ -2658,8 +2778,9 @@ async function saveManualEntry() {
   document.getElementById('mInvNo').value = '';
   document.getElementById('mAmt').value = '';
   document.getElementById('mEway').value = '';
-  saveState();
-  showToast(`Saved to ${GODOWNS.find(g=>g.id===gdId)?.name} & synced!`);
+  saveState(false);
+  const synced = await saveAndWaitSync(gdId);
+  showToast(synced ? `Saved to ${GODOWNS.find(g=>g.id===gdId)?.name} & synced!` : 'Saved on phone - sync pending');
   switchTab('stock');
 }
 
@@ -3126,6 +3247,7 @@ async function deleteEntry(id, targetGd) {
   if (!confirm('Delete this entry? Stock will recalculate automatically.')) return;
   const gdObj = store.godowns[targetGd] || state;
   gdObj.entries = (gdObj.entries || []).filter(x => x.id !== id);
+  gdObj.deletedIds = [...new Set([...(gdObj.deletedIds || []).map(String), String(id)])];
   gdObj.updatedAt = new Date().toISOString();
   saveV9Store();
   await pushGodownToCloud(targetGd, true);
@@ -3952,7 +4074,7 @@ async function importExcel(file) {
       blank.snapshotDate = new Date().toISOString().slice(0, 10);
       store.godowns[gdId] = blank;
       saveV9Store();
-      await pushGodownToCloud(gdId, true);
+      await pushGodownToCloud(gdId, true, true);
       syncActiveStateRef();
       renderStock();
       showToast(`Imported ${matchedCnt} SKUs (${totalBags} bags) into ${GODOWNS.find(g=>g.id===gdId)?.name}!`);
@@ -4012,7 +4134,7 @@ function resetCurrentGodown() {
   if (gdId === 'all') return showToast('Select a specific godown first');
   if (!confirm(`Reset ${GODOWNS.find(g=>g.id===gdId)?.label}?`)) return;
   store.godowns[gdId] = gdId === 'anantapur' ? JSON.parse(JSON.stringify(SEED_DATA)) : makeBlankGodown(GODOWNS.find(g => g.id === gdId));
-  saveV9Store(); pushGodownToCloud(gdId, true); syncActiveStateRef(); renderStock();
+  saveV9Store(); pushGodownToCloud(gdId, true, true); syncActiveStateRef(); renderStock();
   showToast('Godown data reset');
 }
 
