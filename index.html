@@ -3445,7 +3445,7 @@ function renderDealerReport(box) {
       <table class="rep-table">
         <thead><tr><th>Dealer</th><th class="num-r">Bags</th><th class="num-r">MT</th><th class="num-r">Value</th></tr></thead>
         <tbody>
-          ${(window._dealerStmtList = filtered, filtered.map((d, i) => `<tr style="cursor:pointer;" onclick="openDealerStatementByIdx(${i})"><td><b style="color:#065f46;text-decoration:underline dotted;">${esc(d.name)}</b><div class="muted-sm">${d.invs} inv &bull; Tap for lift statement</div></td><td class="num-r"><b>${d.bags}</b></td><td class="num-r">${(d.kg/1000).toFixed(2)}</td><td class="num-r"><b>${fmtINR(d.amt)}</b></td></tr>`).join('')}
+          ${(window._dealerStmtList = filtered, filtered.map((d, i) => `<tr style="cursor:pointer;" onclick="openDealerStatementByIdx(${i})"><td><b style="color:#065f46;text-decoration:underline dotted;">${esc(d.name)}</b><div class="muted-sm">${d.invs} inv &bull; Tap for lift statement</div></td><td class="num-r"><b>${d.bags}</b></td><td class="num-r">${(d.kg/1000).toFixed(2)}</td><td class="num-r"><b>${fmtINR(d.amt)}</b></td></tr>`).join(''))}
           <tr style="background:#ecfdf5;font-weight:800;color:#064e3b;"><td>TOTAL (${filtered.length})</td><td class="num-r">${totBags}</td><td class="num-r">${totMT.toFixed(2)}</td><td class="num-r">${fmtINR(totAmt)}</td></tr>
         </tbody>
       </table>
