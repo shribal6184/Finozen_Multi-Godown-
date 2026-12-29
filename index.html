@@ -1157,12 +1157,16 @@ async function pullGodownFromCloud(gdId, silent = false) {
       data.audits = data.audits || [];
       const localGd = store.godowns[gdId];
       const lu = (localGd && localGd.updatedAt) || '', cu = data.updatedAt || '';
-      if (lu && lu > cu) {
+      if (lu && lu > cu && !(gdId === 'hubali' && data.snapshotDate !== HUBALI_SNAPSHOT)) {
         await pushGodownToCloud(gdId, true);
         updateSyncBadge('cloud', 'Synced');
         return true;
       }
-      if (gdId === 'madanapalli' && data.snapshotDate !== '2026-12-14') {
+      if (gdId === 'hubali' && data.snapshotDate !== HUBALI_SNAPSHOT) {
+        store.godowns.hubali = buildHubaliReportGodown();
+        saveV9Store();
+        await pushGodownToCloud('hubali', true);
+      } else if (gdId === 'madanapalli' && data.snapshotDate !== '2026-12-14') {
         const freshMad = makeBlankGodown(GODOWNS[1]);
         store.godowns.madanapalli = freshMad;
         saveV9Store();
@@ -1292,17 +1296,32 @@ async function applyHubaliStock231226() {
 
 const HUBALI_REPORT_281226 = {"1":7,"2":0.92,"4":26,"5":13,"9":67.28,"10":36,"11":48.96,"12":0.08,"14":10.68,"18":7.8,"22":152,"23":14,"25":48,"27":5,"32":23,"38":33,"46":13,"47":1,"48":1,"49":200,"50":198,"51":99,"52":6.4,"53":0.75,"54":2};
 
+const HUBALI_SNAPSHOT = '2026-12-28';
+(function ensureHubaliSnapshot() {
+  try {
+    const h = store.godowns.hubali;
+    if (!h || h.snapshotDate !== HUBALI_SNAPSHOT) {
+      if (h) { try { localStorage.setItem('finozen_backup_hubali_' + Date.now(), JSON.stringify(h)); } catch (e) {} }
+      store.godowns.hubali = buildHubaliReportGodown();
+      saveV9Store();
+    }
+  } catch (e) { console.error(e); }
+})();
+function buildHubaliReportGodown() {
+  const hub = makeBlankGodown(GODOWNS[3]);
+  HUBALI_EXTRA_PRODUCTS.forEach(p => { hub.products[p.id] = { id: p.id, name: p.name, pkg: p.pkg, opening: 0, remark: '' }; });
+  Object.entries(HUBALI_REPORT_281226).forEach(([pid, q]) => { if (hub.products[pid]) hub.products[pid].opening = q; });
+  hub.snapshotDate = HUBALI_SNAPSHOT;
+  hub.updatedAt = new Date().toISOString();
+  return hub;
+}
+
 async function applyHubaliReport281226() {
   if (!isAdmin()) return;
   const total = Object.values(HUBALI_REPORT_281226).reduce((a, b) => a + b, 0);
   if (!confirm(`Set Hubali Godown stock to the ERP Item Inventory Report of 28-12-2026 (${Math.round(total * 100) / 100} bags/boxes, ${Object.keys(HUBALI_REPORT_281226).length} products)?\n\nExisting Hubali entries are replaced (a backup copy is kept on this device). Then pushed to Cloud.`)) return;
   try { localStorage.setItem('finozen_backup_hubali_' + Date.now(), JSON.stringify(store.godowns.hubali)); } catch (e) {}
-  const hub = makeBlankGodown(GODOWNS[3]);
-  HUBALI_EXTRA_PRODUCTS.forEach(p => { hub.products[p.id] = { id: p.id, name: p.name, pkg: p.pkg, opening: 0, remark: '' }; });
-  Object.entries(HUBALI_REPORT_281226).forEach(([pid, q]) => { if (hub.products[pid]) hub.products[pid].opening = q; });
-  hub.snapshotDate = '2026-12-28';
-  hub.updatedAt = new Date().toISOString();
-  store.godowns.hubali = hub;
+  store.godowns.hubali = buildHubaliReportGodown();
   saveV9Store();
   const ok = await pushGodownToCloud('hubali', true);
   syncActiveStateRef();
