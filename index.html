@@ -633,6 +633,7 @@ if (location.protocol.startsWith('http')) {
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
         <button class="btn btn-primary btn-sm" onclick="syncAllGodowns(false)">Sync All Godowns</button>
         <button class="btn btn-outline btn-sm" onclick="migrateV8ToAnantapur()">Import Legacy v8 Anantapur</button>
+        <button class="btn btn-dark btn-sm" style="grid-column:1/-1;" onclick="testCloudConnection()">Test Cloud Connection</button>
         <button class="btn btn-outline btn-sm" style="grid-column:1/-1;" onclick="applyMadanapalli141226()">Apply Madanapalli 14-12-2026 Physical Stock (423 Bags)</button>
         <button class="btn btn-outline btn-sm" style="grid-column:1/-1;" onclick="applyHubaliReport281226()">Set Hubali Stock from ERP Report 28-12-2026 (1,013.87 Bags/Boxes)</button>
       </div>
@@ -718,7 +719,7 @@ const V9_STORE_KEY = 'finozen_v9_store';
 const V9_SESSION_KEY = 'finozen_v9_session';
 const AUDIT_DRAFT_KEY = 'finozen_audit_draft_v9';
 
-const APP_VERSION = 'v9-1-6-4';
+const APP_VERSION = 'v9-1-6-5';
 const DEFAULT_PINS = {
   admin: '1234',
   anantapur: '1111',
@@ -1203,6 +1204,12 @@ async function pullGodownFromCloud(gdId, silent = false) {
         }
       }
     }
+    const lg = store.godowns[gdId];
+    if (lg && !(data && Array.isArray(data.products))) {
+      lg.updatedAt = lg.updatedAt || new Date().toISOString();
+      saveV9Store();
+      if (await pushGodownToCloud(gdId, true)) { updateSyncBadge('cloud', 'Synced'); return true; }
+    }
   } catch (e) {
     updateSyncBadge('offline', 'Offline');
     if (!silent) showToast('Pull failed: ' + e.message);
@@ -1353,6 +1360,28 @@ async function applyHubaliReport281226() {
   syncActiveStateRef();
   renderStock();
   showToast(ok ? `Hubali stock set to ${Math.round(total * 100) / 100} & synced to Cloud!` : 'Saved on this device only. Cloud push FAILED, check Firebase rules/internet and tap again.');
+}
+
+async function testCloudConnection() {
+  const inp = document.getElementById('fbUrl');
+  const url = ((inp && inp.value) || store.fbUrl || DEFAULT_FB_URL).trim().replace(/\/+$/, '').replace(/\.json$/i, '');
+  let title = '', msg = '', ok = false;
+  try {
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 8000);
+    const r = await fetch(`${url}/finozen_26_27/_ping.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at: new Date().toISOString(), from: session ? session.role : '' }), signal: ctl.signal });
+    clearTimeout(tm);
+    const body = await r.text();
+    if (r.ok) { ok = true; title = 'Cloud connection OK'; msg = 'Write succeeded. Refresh the Firebase Data tab: the finozen_26_27 folder should now appear.'; }
+    else if (r.status === 401 || r.status === 403) { title = `Blocked (HTTP ${r.status})`; msg = 'Firebase Rules are denying access. Open Realtime Database > Rules, paste the rules for finozen_26_27 (read and write true) and click Publish.'; }
+    else if (r.status === 404) { title = 'Database not found (HTTP 404)'; msg = 'The address is wrong or the database was not created. Copy the URL from the top of the Firebase Data tab.'; }
+    else { title = `Error HTTP ${r.status}`; msg = body.slice(0, 200); }
+  } catch (e) {
+    title = 'Cannot reach database'; msg = (e.name === 'AbortError' ? 'Timed out. ' : '') + 'Check internet and the URL: ' + url;
+  }
+  openModal(`<h3 style="margin:0 0 8px;font-size:16px;">${esc(title)}</h3>
+    <div class="alert ${ok ? 'alert-ok' : 'alert-warn'}">${esc(msg)}</div>
+    <div class="muted-sm" style="margin:8px 0;word-break:break-all;">${esc(url)}</div>
+    <button class="btn btn-outline btn-block" onclick="closeModal()">Close</button>`);
 }
 
 async function migrateV8ToAnantapur() {
