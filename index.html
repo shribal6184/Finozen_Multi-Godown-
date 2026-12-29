@@ -2033,6 +2033,47 @@ function shareDailySummaryText() {
   window.open('https://wa.me/?text=' + encodeURIComponent(L.join('\n')), '_blank');
 }
 
+
+/* ==================== ADMIN LIVE SYNC (see staff entries) ==================== */
+let _autoSyncBusy = false;
+function entryKey(e) { return e.id || `${e.type}|${e.date}|${e.invNo}|${e.party}`; }
+
+async function adminAutoSync(manual = false) {
+  if (!session || !isAdmin() || _autoSyncBusy || (document.hidden && !manual)) return;
+  _autoSyncBusy = true;
+  const guard = setTimeout(() => { _autoSyncBusy = false; }, 25000);
+  try {
+    const before = {};
+    GODOWNS.forEach(g => { before[g.id] = new Set(((store.godowns[g.id] || {}).entries || []).map(entryKey)); });
+    for (const g of GODOWNS) await pullGodownFromCloud(g.id, true);
+    syncActiveStateRef();
+    const msgs = [];
+    GODOWNS.forEach(g => {
+      const fresh = ((store.godowns[g.id] || {}).entries || []).filter(e => !before[g.id].has(entryKey(e)));
+      if (!fresh.length) return;
+      const bags = e => Object.values(e.items || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+      const out = fresh.filter(e => e.type === 'outward');
+      const parts = [];
+      if (out.length) parts.push(`${out.length} outward (${Math.round(out.reduce((a, e) => a + bags(e), 0) * 100) / 100} bags)`);
+      const other = fresh.length - out.length;
+      if (other) parts.push(`${other} other`);
+      msgs.push(`${g.name}: ${parts.join(', ')}`);
+    });
+    if (msgs.length) {
+      showToast('New entries → ' + msgs.join(' | '));
+      const tab = document.querySelector('.tab-view.active')?.id;
+      if (tab === 'tab-stock') renderStock();
+      else if (tab === 'tab-ledger') renderLedger();
+      else if (tab === 'tab-reports') renderReports();
+    } else if (manual) showToast('All godowns up to date');
+  } catch (e) { console.error(e); }
+  clearTimeout(guard);
+  _autoSyncBusy = false;
+}
+setInterval(() => adminAutoSync(false), 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) adminAutoSync(false); });
+window.addEventListener('online', () => adminAutoSync(false));
+
 /* ==================== PDF PARSER ==================== */
 function normalizeText(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
 
