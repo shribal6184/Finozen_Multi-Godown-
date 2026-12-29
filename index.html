@@ -713,12 +713,12 @@ const GODOWNS = [
   { id: 'hubali', name: 'Hubali', label: 'Hubali Godown' }
 ];
 
-const DEFAULT_FB_URL = 'https://finozen-stock-default-rtdb.asia-southeast1.firebasedatabase.app';
+const DEFAULT_FB_URL = 'https://multigodownstock-default-rtdb.asia-southeast1.firebasedatabase.app';
 const V9_STORE_KEY = 'finozen_v9_store';
 const V9_SESSION_KEY = 'finozen_v9_session';
 const AUDIT_DRAFT_KEY = 'finozen_audit_draft_v9';
 
-const APP_VERSION = 'v9-1-6-3';
+const APP_VERSION = 'v9-1-6-4';
 const DEFAULT_PINS = {
   admin: '1234',
   anantapur: '1111',
@@ -755,7 +755,7 @@ function loadV9Store() {
         GODOWNS.forEach(g => {
           if (!parsed.godowns[g.id]) parsed.godowns[g.id] = makeBlankGodown(g);
         });
-        parsed.fbUrl = parsed.fbUrl || DEFAULT_FB_URL;
+        parsed.fbUrl = (!parsed.fbUrl || /finozen-stock-default-rtdb/i.test(parsed.fbUrl)) ? DEFAULT_FB_URL : parsed.fbUrl;
         parsed.pins = Object.assign({}, DEFAULT_PINS, parsed.pins || {});
         parsed.codeMap = Object.assign({}, SEED_DATA.codeMap, parsed.codeMap || {});
         if (typeof parsed.staffCanDelete !== 'boolean') parsed.staffCanDelete = false;
