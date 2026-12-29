@@ -1163,7 +1163,7 @@ async function pullGodownFromCloud(gdId, silent = false) {
         return true;
       }
       if (gdId === 'hubali' && data.snapshotDate !== HUBALI_SNAPSHOT) {
-        store.godowns.hubali = buildHubaliReportGodown();
+        store.godowns.hubali = data.snapshotDate === HUBALI_PREV_SNAPSHOT ? migrateHubali1kg(data) : buildHubaliReportGodown();
         saveV9Store();
         await pushGodownToCloud('hubali', true);
       } else if (gdId === 'madanapalli' && data.snapshotDate !== '2026-12-14') {
@@ -1270,7 +1270,15 @@ const HUBALI_EXTRA_PRODUCTS = [
   { id: 51, name: 'FinoNutriga Combi-KA 250gm x 40', pkg: '250gm x 40 BOX' },
   { id: 52, name: 'FinoNutriga Ca+Mg+S 1 kg', pkg: 'BOX' },
   { id: 53, name: 'FinoNutriga EDDHA FE-6% 500gm', pkg: 'BOX' },
-  { id: 54, name: 'Finovam Mycorrhiza Provam 5 Kg', pkg: 'BKT 5 Kg' }
+  { id: 54, name: 'Finovam Mycorrhiza Provam 5 Kg', pkg: 'BKT 5 Kg' },
+  { id: 55, name: 'NPK 20:20:20 = 1 KG(1X25=25)', pkg: '1 KG (1X25=25)' },
+  { id: 56, name: 'NPK 7-11-37+3.5Mgo+TE = 1 KG(1X25=25)', pkg: '1 KG (1X25=25)' },
+  { id: 57, name: 'NPK (10-52-10)+TE = 1 kg(1X25=25)', pkg: '1 KG (1X25=25)' },
+  { id: 58, name: 'NPK 24:10:10+TE = 1 KG(1X25=25)', pkg: '1 KG (1X25=25)' },
+  { id: 59, name: 'Mono Ammonium Phosphate (12-61-00) = 1 KG(1X25=25)', pkg: '1 KG (1X25=25)' },
+  { id: 60, name: 'NPK 19-19-19 = 1 KG(1X25=25)', pkg: '1 KG (1X25=25)' },
+  { id: 61, name: 'Mono Potassium Phosphate (00-52-34) = 1 KG(1X25=25)', pkg: '1 KG (1X25=25)' },
+  { id: 62, name: 'NPK (10-52-10)+TE = Original Bag', pkg: 'Original Bag 25 Kgs' }
 ];
 const HUBALI_STOCK_231226 = {"2":0.92,"3":15,"5":24,"7":43,"9":90.28,"11":0.96,"12":0.08,"14":0.68,"18":7.8,"21":40,"22":152,"23":20,"24":3,"25":15,"27":5,"32":33,"38":33,"40":3,"42":1,"46":15,"47":1,"48":1,"49":200,"50":200,"51":100,"52":6.4,"53":0.75,"54":2};
 
@@ -1294,15 +1302,25 @@ async function applyHubaliStock231226() {
 }
 
 
-const HUBALI_REPORT_281226 = {"1":7,"2":0.92,"4":26,"5":13,"9":67.28,"10":36,"11":48.96,"12":0.08,"14":10.68,"18":7.8,"22":152,"23":14,"25":48,"27":5,"32":23,"38":33,"46":13,"47":1,"48":1,"49":200,"50":198,"51":99,"52":6.4,"53":0.75,"54":2};
+const HUBALI_REPORT_281226 = {"1":7,"4":26,"5":13,"9":54,"10":36,"11":48,"14":10,"22":152,"23":14,"25":33,"32":23,"38":33,"46":13,"47":1,"48":1,"49":200,"50":198,"51":99,"52":6.4,"53":0.75,"54":2,"55":0.96,"56":13.28,"57":5,"58":7.8,"59":0.08,"60":0.68,"61":0.92,"62":10,"27":5};
 
-const HUBALI_SNAPSHOT = '2026-12-28';
+const HUBALI_SNAPSHOT = '2026-12-29';
+const HUBALI_PREV_SNAPSHOT = '2026-12-28';
+function migrateHubali1kg(h) {
+  HUBALI_EXTRA_PRODUCTS.forEach(p => { if (!h.products[p.id] || h.products[p.id].name === 'Unused') h.products[p.id] = { id: p.id, name: p.name, pkg: p.pkg, opening: 0, remark: '' }; });
+  const fix = { 2: 0, 9: 54, 11: 48, 12: 0, 14: 10, 18: 0, 25: 33 };
+  Object.entries(fix).forEach(([k, v]) => { if (h.products[k]) h.products[k].opening = v; });
+  [55, 56, 57, 58, 59, 60, 61, 62].forEach(id => { h.products[id].opening = HUBALI_REPORT_281226[id] || 0; });
+  h.snapshotDate = HUBALI_SNAPSHOT;
+  h.updatedAt = new Date().toISOString();
+  return h;
+}
 (function ensureHubaliSnapshot() {
   try {
     const h = store.godowns.hubali;
     if (!h || h.snapshotDate !== HUBALI_SNAPSHOT) {
       if (h) { try { localStorage.setItem('finozen_backup_hubali_' + Date.now(), JSON.stringify(h)); } catch (e) {} }
-      store.godowns.hubali = buildHubaliReportGodown();
+      store.godowns.hubali = (h && h.snapshotDate === HUBALI_PREV_SNAPSHOT) ? migrateHubali1kg(h) : buildHubaliReportGodown();
       saveV9Store();
     }
   } catch (e) { console.error(e); }
