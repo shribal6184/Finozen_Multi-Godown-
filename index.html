@@ -1137,9 +1137,11 @@ async function pushGodownToCloud(gdId, silent = false) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     updateSyncBadge('cloud', 'Synced');
     if (!silent) showToast(`Synced ${GODOWNS.find(g=>g.id===gdId)?.name} to Cloud!`);
+    return true;
   } catch (e) {
     updateSyncBadge('offline', 'Offline');
     if (!silent) showToast('Sync failed: ' + e.message);
+    return false;
   }
 }
 
@@ -1149,7 +1151,17 @@ async function pullGodownFromCloud(gdId, silent = false) {
     const res = await fetch(`${store.fbUrl}/finozen_26_27/godowns/${gdId}.json?t=${Date.now()}`, { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
-    if (data && Array.isArray(data.products) && Array.isArray(data.entries)) {
+    if (data && Array.isArray(data.products)) {
+      data.entries = data.entries || [];
+      data.cancelledInvs = data.cancelledInvs || [];
+      data.audits = data.audits || [];
+      const localGd = store.godowns[gdId];
+      const lu = (localGd && localGd.updatedAt) || '', cu = data.updatedAt || '';
+      if (lu && lu > cu) {
+        await pushGodownToCloud(gdId, true);
+        updateSyncBadge('cloud', 'Synced');
+        return true;
+      }
       if (gdId === 'madanapalli' && data.snapshotDate !== '2026-12-14') {
         const freshMad = makeBlankGodown(GODOWNS[1]);
         store.godowns.madanapalli = freshMad;
@@ -1292,10 +1304,10 @@ async function applyHubaliReport281226() {
   hub.updatedAt = new Date().toISOString();
   store.godowns.hubali = hub;
   saveV9Store();
-  await pushGodownToCloud('hubali', true);
+  const ok = await pushGodownToCloud('hubali', true);
   syncActiveStateRef();
   renderStock();
-  showToast(`Hubali stock set to ${Math.round(total * 100) / 100} & synced to Cloud!`);
+  showToast(ok ? `Hubali stock set to ${Math.round(total * 100) / 100} & synced to Cloud!` : 'Saved on this device only. Cloud push FAILED, check Firebase rules/internet and tap again.');
 }
 
 async function migrateV8ToAnantapur() {
