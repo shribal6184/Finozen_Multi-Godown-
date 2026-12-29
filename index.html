@@ -633,6 +633,7 @@ if (location.protocol.startsWith('http')) {
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
         <button class="btn btn-primary btn-sm" onclick="syncAllGodowns(false)">Sync All Godowns</button>
         <button class="btn btn-outline btn-sm" onclick="migrateV8ToAnantapur()">Import Legacy v8 Anantapur</button>
+        <button class="btn btn-outline btn-sm" style="grid-column:1/-1;" onclick="importAnantapurFromOtherFirebase()">Import Anantapur from Another Firebase</button>
         <button class="btn btn-dark btn-sm" style="grid-column:1/-1;" onclick="testCloudConnection()">Test Cloud Connection</button>
         <button class="btn btn-outline btn-sm" style="grid-column:1/-1;" onclick="applyMadanapalli141226()">Apply Madanapalli 14-12-2026 Physical Stock (423 Bags)</button>
         <button class="btn btn-outline btn-sm" style="grid-column:1/-1;" onclick="applyHubaliReport281226()">Set Hubali Stock from ERP Report 28-12-2026 (1,013.87 Bags/Boxes)</button>
@@ -719,7 +720,7 @@ const V9_STORE_KEY = 'finozen_v9_store';
 const V9_SESSION_KEY = 'finozen_v9_session';
 const AUDIT_DRAFT_KEY = 'finozen_audit_draft_v9';
 
-const APP_VERSION = 'v9-1-6-5';
+const APP_VERSION = 'v9-1-6-6';
 const DEFAULT_PINS = {
   admin: '1234',
   anantapur: '1111',
@@ -1382,6 +1383,43 @@ async function testCloudConnection() {
     <div class="alert ${ok ? 'alert-ok' : 'alert-warn'}">${esc(msg)}</div>
     <div class="muted-sm" style="margin:8px 0;word-break:break-all;">${esc(url)}</div>
     <button class="btn btn-outline btn-block" onclick="closeModal()">Close</button>`);
+}
+
+async function importAnantapurFromOtherFirebase() {
+  if (!isAdmin()) return;
+  const saved = localStorage.getItem('finozen_other_fb') || '';
+  let url = prompt('Firebase Realtime Database URL of your separate Anantapur app:', saved);
+  if (!url) return;
+  url = url.trim().replace(/\/+$/, '').replace(/\.json$/i, '');
+  const savedPath = localStorage.getItem('finozen_other_fb_path') || 'finozen_anantapur_26_27';
+  let path = prompt('Data path inside that database (leave as is, or type / for the root):', savedPath);
+  if (path === null) return;
+  path = path.trim().replace(/^\/+|\/+$/g, '');
+  localStorage.setItem('finozen_other_fb', url);
+  localStorage.setItem('finozen_other_fb_path', path || '/');
+  try {
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 10000);
+    const res = await fetch(`${url}/${(path && path !== '/') ? path : ''}.json?t=${Date.now()}`, { cache: 'no-store', signal: ctl.signal });
+    clearTimeout(tm);
+    if (!res.ok) return showToast(`Import failed: HTTP ${res.status} (check URL / rules of that database)`);
+    let d = await res.json();
+    if (d && !Array.isArray(d.products) && d.anantapur) d = d.anantapur;
+    if (!d || !Array.isArray(d.products)) return showToast('No stock data found at that path. Check the path name.');
+    d.entries = d.entries || []; d.cancelledInvs = d.cancelledInvs || []; d.audits = d.audits || [];
+    const inv = d.entries.filter(e => e.type === 'outward').length;
+    if (!confirm(`Found ${d.products.length} products, ${d.entries.length} entries (${inv} outward).\n\nReplace Anantapur Godown in this app with this data and push to your new Cloud?\n(A backup of the current Anantapur data is kept on this device.)`)) return;
+    try { localStorage.setItem('finozen_backup_anantapur_' + Date.now(), JSON.stringify(store.godowns.anantapur)); } catch (e) {}
+    d.godown = d.godown || 'Anantapur Godown';
+    d.updatedAt = new Date().toISOString();
+    store.godowns.anantapur = d;
+    if (d.codeMap) store.codeMap = Object.assign(store.codeMap, d.codeMap);
+    saveV9Store();
+    const ok = await pushGodownToCloud('anantapur', true);
+    syncActiveStateRef(); renderStock();
+    showToast(ok ? `Anantapur imported (${d.entries.length} entries) & synced!` : 'Imported on this device, but Cloud push failed. Tap Sync All Godowns.');
+  } catch (e) {
+    showToast('Import failed: ' + (e.name === 'AbortError' ? 'timed out' : e.message));
+  }
 }
 
 async function migrateV8ToAnantapur() {
